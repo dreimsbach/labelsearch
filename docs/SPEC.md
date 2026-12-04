@@ -558,6 +558,10 @@ Required checks:
 
 ## 11. Changelog
 
+### 2026-12-04 (Release v0.6.0)
+
+- Release `v0.6.0` (package version `0.6.0`) containing the Deezer label search outage report, Discogs app key/secret support with correct label ids and year-sorted listings, and the `.env` handling for local credentials below.
+
 ### 2026-12-04 (Local credentials)
 
 - `.env` and `.env.*` added to `.gitignore` and `.dockerignore` for local credentials (9.2).

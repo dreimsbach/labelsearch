@@ -206,6 +206,10 @@ Request/response details are documented in [docs/SPEC.md](docs/SPEC.md).
 
 ## Changelog
 
+### 2026-12-04 (Release v0.6.0)
+
+- Release `v0.6.0` (package version `0.6.0`) containing the Deezer label search outage report, Discogs app key/secret support with correct label ids and year-sorted listings, and the `.env` handling for local credentials below.
+
 ### 2026-12-04 (Local credentials)
 
 - `.env` files are ignored by git and Docker builds, so local credentials (e.g. Discogs key and secret) can live in the repo root. Quick Start shows how to load them for `npm run dev`.
