@@ -88,7 +88,7 @@ Fields:
   - `musicbrainz` (default on)
   - `discogs` (default off)
 - Settings are saved on the server (debounced 500 ms) and used by the daily refresh. The special search only reads `country` from them.
-- Discogs token is server configuration only (`DISCOGS_TOKEN`); when Discogs is selected without a configured token, the source hint says so.
+- Discogs credentials are server configuration only (`DISCOGS_TOKEN`, or `DISCOGS_CONSUMER_KEY` + `DISCOGS_CONSUMER_SECRET`); when Discogs is selected without configured credentials, the source hint says so (feed field `discogsAuthConfigured`).
 
 Date window rule:
 
@@ -184,12 +184,13 @@ Algorithm per label:
 4. Stop after 10 consecutive matching albums released more than 180 days before `fromDate`. The lookback is long because pre-orders are ingested months ahead (e.g. Fujita, ingested ~August for a November release).
 5. Hard cap: 200 detail lookups in `days` mode, 400 in `year` mode (old years cannot use the early stop efficiently).
 6. Album lookups that still fail after the `fetchJson` retries (4.7) are tried once more after the walk. If some still fail, the albums found so far are kept and the label gets a Deezer partial failure `<n> album lookup(s) failed, results may be incomplete (<last error>)`. A failed lookup is never treated as "no release".
+7. If the label search returns no album ids for any term, `label:"Nonesuch"` (limit 1) is checked as a canary. If it returns nothing too (or fails), Deezer's label field search is considered down and the label gets a Deezer failure `Deezer's label search returns no results at the moment, Deezer releases of this label may be missing` instead of an empty result. If the canary has results, the label simply has no Deezer albums and no failure is reported. Background: since early December 2026 Deezer's `label:` and `artist:` field search returns `total: 0` for every query (also with `strict`, unquoted, or combined with `album:`), while `album:`/`track:` and `/album/{id}` keep working. Example: Hidden Spheres – Dreaming (Deezer album `1136675211`, label `Smallville`, 2026-12-04) cannot be found via Deezer until the label search works again. There is deliberately no fallback via artists known on the label: the tool discovers releases by label, including artists new to it.
 
 Operational rules:
 
 - Rate limit: 40 requests / 5 s (Deezer allows 50 / 5 s)
 - Quota errors arrive as HTTP 200 with `error.code = 4`; they are treated as throttling
-- Album details are cached (1 day for releases younger than 30 days, else 30 days); label search results 1 hour
+- Album details are cached (1 day for releases younger than 30 days, else 30 days); label search results 1 hour, empty label search results and a failed canary only 10 minutes (quick recovery after a Deezer search outage)
 
 Typical cost: 7–100 requests and 4–15 s per label on a cold cache.
 
@@ -202,17 +203,20 @@ Used for:
 
 Algorithm per label:
 
-1. Discogs label id: MusicBrainz label URL relation if the label has an MBID, otherwise `database/search?type=label` with exact (then normalized) name match. No match → per-source failure.
-2. `GET /labels/{id}/releases` (exact label, paginated, max 10 pages), keep entries whose `year` is in the window's years.
-3. Fetch `/releases/{id}` for up to 150 candidates (newest ids first) and filter by `released`:
+1. Discogs label id: MusicBrainz label URL relation if the label has an MBID, otherwise `database/search?type=label` (25 results) and the first result in Discogs' relevance order whose normalized name (5.1) matches. No exact-title preference: small namesakes often carry the bare name (`Smallville` 76730, `Erased Tapes` 722012, `Gondwana` 1465725) while the real labels are `Smallville Records` (77423), `Erased Tapes Records` (88949), `Gondwana Records` (116373), and Discogs ranks the real one first. No match → per-source failure.
+2. `GET /labels/{id}/releases?sort=year&sort_order=desc` (exact label, 100 per page, max 10 pages). Paging stops as soon as a page ends with a year older than the oldest window year (entries without a year sort last), so even Nonesuch (8,000+ entries, 81 pages) costs one request. Keep entries whose `year` is in the window's years. (The default order is not by year: before this, labels with more than 1,000 entries could silently miss current releases.)
+3. Fetch `/releases/{id}` for up to 300 candidates (newest ids first) and filter by `released`:
    - `days` mode requires an exact `YYYY-MM-DD`
    - `year` mode falls back to `YYYY-01-01`
+4. Release lookups that still fail after the `fetchJson` retries are tried once more. If some still fail, the releases found are kept and the label gets a Discogs partial failure `<n> release lookup(s) failed, results may be incomplete (…)`. More candidates than the cap are reported the same way (`<n> releases listed for <years>, only the newest 300 were checked`).
 
 Operational rules:
 
-- Token from request (`discogsToken`) takes precedence over env `DISCOGS_TOKEN`; sent as `Authorization: Discogs token=…` header (never in URLs or logs)
-- Rate limit: 55 / min with token, 22 / min without
-- Release details cached (1 day for fresh releases, else 14 days), label listings 6 hours, label ids 30 days
+- Credentials, in this order: request token (`discogsToken`), env `DISCOGS_TOKEN` (both sent as `Authorization: Discogs token=…`), env `DISCOGS_CONSUMER_KEY` + `DISCOGS_CONSUMER_SECRET` of a registered Discogs app (sent as `Authorization: Discogs key=…, secret=…`; same 60 / min limit, no user OAuth flow needed for these read-only endpoints). Never in URLs or logs.
+- Without credentials Discogs answers label listings and searches with `401`; this maps to the failure `Discogs needs credentials: set DISCOGS_TOKEN or DISCOGS_CONSUMER_KEY + DISCOGS_CONSUMER_SECRET on the server.`
+- Rate limit: 55 / min with credentials, 22 / min without
+- Release details cached 1 day while the exact release date is less than 60 days old (or in the future), 180 days for older exact dates, 14 days without an exact date; label listings 6 hours (key includes the oldest window year); label ids 30 days (key prefix `discogs:label-id:v2:`, so ids resolved by the old exact-title rule are not reused)
+- Cost for the daily refresh (measured 2026-12-04, 66 labels, window in 2026): ~805 current-year entries in total, the largest label Numero Group with 168. Cold cache ≈ 940 requests ≈ 17 min at 55 / min; warm runs mostly re-fetch the listings (≈ 70) and releases from the last 60 days, a few minutes. In the first days of a year the window spans two years and the previous year's entries are fetched once.
 
 ## 4.5 iTunes (enrichment)
 
@@ -392,7 +396,7 @@ Used by both special-search endpoints (they never read or write the feed state):
 ```
 
 - `labels`: 1–500 entries, `mbid` optional
-- `discogsToken`: optional per-request override; otherwise `DISCOGS_TOKEN` from the server environment
+- `discogsToken`: optional per-request override; otherwise `DISCOGS_TOKEN` or `DISCOGS_CONSUMER_KEY` + `DISCOGS_CONSUMER_SECRET` from the server environment
 - `sources`: subset of `deezer`, `musicbrainz`, `discogs`; empty/missing → default `["deezer","musicbrainz"]`
 - legacy `sourceMode` is still accepted when `sources` is missing: `hybrid` → default sources, `musicbrainz` → `["musicbrainz"]`, `discogs` → `["discogs"]`
 
@@ -494,13 +498,15 @@ Browser `localStorage` (all access wrapped in try/catch):
 - Persistent data in `/app/data` (declared as volume; `docker-compose.yml` mounts the named volume `labelsearch-data`):
   - `/app/data/state.json` (`STATE_FILE_PATH`): labels, settings, latest snapshot
   - `/app/data/cache.json` (`CACHE_FILE_PATH`): provider cache
-- Schedule env: `SCHEDULE_TIME` (default `06:00`, `off` disables), `SCHEDULE_TIMEZONE` (default `Europe/Berlin`), `FEED_RETENTION_DAYS` (default `90`); optional `DISCOGS_TOKEN`.
+- Schedule env: `SCHEDULE_TIME` (default `06:00`, `off` disables), `SCHEDULE_TIMEZONE` (default `Europe/Berlin`), `FEED_RETENTION_DAYS` (default `90`); optional `DISCOGS_TOKEN` or `DISCOGS_CONSUMER_KEY` + `DISCOGS_CONSUMER_SECRET`.
 
 ## 9.2 Required Files
 
 - `Dockerfile`
 - `.dockerignore`
 - `docker-compose.yml`
+
+Local `.env` / `.env.*` files are listed in `.gitignore` and `.dockerignore`: they may hold credentials for local runs and must not end up in git or a Docker build context. The server does not load them itself, the shell has to export them.
 
 ## 9.3 Runtime Logging
 
@@ -538,7 +544,8 @@ Required checks:
 - Typecheck: shared and server/frontend TS consistency
 - Unit tests:
   - label matching (exact after normalization, fuzzy noise rejected), label search terms (short name without generic suffixes)
-  - Deezer discovery: window filter, pre-order ingests, early stop, cache reuse, short-name search when the full name finds nothing, retry of failed album lookups, partial failure with kept results when lookups keep failing
+  - Deezer discovery: window filter, pre-order ingests, early stop, cache reuse, short-name search when the full name finds nothing, retry of failed album lookups, partial failure with kept results when lookups keep failing, failure instead of an empty result when the label search is down, no failure when only one label has no search results
+  - Discogs: credential precedence (request token, env token, consumer key + secret), year-sorted listing stops paging below the window, label id by first normalized match (not an exact-title namesake), retry and partial failure for release lookups, 401/429 hints
   - search orchestration: cross-source merge, streaming raw → enriched with stable ids, per-source failures, name-only labels, multi-label merge, Discogs year/day filtering and 429 hint
   - rate limiter spacing, `fetchJson` retry/no-retry/redaction
   - dedupe (suffixes, date drift, featured artists, reissues)
@@ -550,6 +557,22 @@ Required checks:
   - `/api/health` responds in running container
 
 ## 11. Changelog
+
+### 2026-12-04 (Local credentials)
+
+- `.env` and `.env.*` added to `.gitignore` and `.dockerignore` for local credentials (9.2).
+
+### 2026-12-04 (Deezer label search outage)
+
+- Deezer's `label:` field search returns `total: 0` for every label since early December 2026, so the feed silently showed no Deezer releases (reported: Hidden Spheres – Dreaming on Smallville, 2026-12-04). An empty label search is now checked against a canary label and reported per label as a Deezer failure when the label search is down (4.3 step 7).
+- Empty label search results are cached for 10 minutes instead of 1 hour.
+
+### 2026-12-04 (Discogs credentials and daily-refresh cost)
+
+- Discogs accepts the consumer key + secret of a registered Discogs app: `DISCOGS_CONSUMER_KEY` / `DISCOGS_CONSUMER_SECRET` (after `discogsToken` and `DISCOGS_TOKEN`). `401` maps to a "needs credentials" failure. The feed field `discogsTokenConfigured` is renamed to `discogsAuthConfigured`.
+- Label ids by name take the first normalized match in Discogs' order instead of an exact title; `Smallville` resolved to the namesake 76730 and missed Hidden Spheres – Dreaming (Discogs release 39223257, released 2026-12-04, listed on Discogs since 2026-12-03). Cache key `discogs:label-id:v2:`.
+- Label listings are requested sorted by year (newest first) and paging stops below the window; previously the unsorted first 10 pages could miss current releases of large labels.
+- Release details: cap 150 → 300 per label; failed lookups are retried once and reported as a partial failure instead of being dropped; exact dates older than 60 days are cached 180 days.
 
 ### 2026-11-23 (Release v0.5.1)
 

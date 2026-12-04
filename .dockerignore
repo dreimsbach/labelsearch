@@ -5,3 +5,5 @@ dist-server
 .gitignore
 npm-debug.log
 data
+.env
+.env.*

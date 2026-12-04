@@ -19,7 +19,7 @@ It is a single-user app without its own login: run it behind a reverse proxy wit
 - Source toggle chips (multi-select, one row):
   - `Deezer` (default on): fast, best coverage for new digital releases
   - `MusicBrainz` (default on): curated, exact label IDs
-  - `Discogs` (default off): for vinyl-only labels; slow and lags for brand-new releases. Token via server env `DISCOGS_TOKEN`.
+  - `Discogs` (default off): for vinyl labels; small vinyl labels like Smallville are often listed a day before release. Needs server credentials: `DISCOGS_TOKEN` or `DISCOGS_CONSUMER_KEY` + `DISCOGS_CONSUMER_SECRET`.
 - Duplicate releases across sources and labels are merged into one card (title + artist, featured artists and ` - EP` suffixes tolerated, dates within 14 days)
 - Partial failures are shown per label and source; one failing source never hides results of the others
 - Server-side provider cache (persisted to `data/cache.json`): a repeated search is answered almost instantly
@@ -33,7 +33,7 @@ It is a single-user app without its own login: run it behind a reverse proxy wit
 
 Per label, all selected sources run in parallel:
 
-- **Deezer**: `label:"<name>"` album search (for names ending in `Records`, `Music`, `Ltd.` etc. also with the short name, because Deezer's phrase search for `Smallville Records` finds nothing when the albums are labelled `Smallville`), walked newest-ingested first (Deezer ids grow over time). Album details are checked for an exact label match (after removing words like `Records`/`Ltd.`) and the date window. The walk stops after 10 albums released more than 180 days before the window, which is usually 20-40 requests per label. Album lookups that fail are retried once at the end; if they still fail, the label shows a Deezer source problem instead of silently missing a release.
+- **Deezer**: `label:"<name>"` album search (for names ending in `Records`, `Music`, `Ltd.` etc. also with the short name, because Deezer's phrase search for `Smallville Records` finds nothing when the albums are labelled `Smallville`), walked newest-ingested first (Deezer ids grow over time). Album details are checked for an exact label match (after removing words like `Records`/`Ltd.`) and the date window. The walk stops after 10 albums released more than 180 days before the window, which is usually 20-40 requests per label. Album lookups that fail are retried once at the end; if they still fail, the label shows a Deezer source problem instead of silently missing a release. If Deezer's label search returns nothing at all (checked against a large label), every label shows a Deezer source problem saying so instead of an empty result.
 - **MusicBrainz**: `laid:<MBID> AND date:[from TO to]`, only exact dates in `Days` mode.
 - **Discogs**: exact label id (via MusicBrainz URL relation or exact name), label release listing filtered by year, then release details for the exact date.
 
@@ -80,6 +80,30 @@ npm run dev
 - Frontend: `http://localhost:5173`
 - Backend API in dev (proxied by Vite): `http://localhost:8787`
 
+#### Local run with Discogs credentials
+
+The app reads its configuration only from environment variables, it does not load `.env` files itself.
+
+1. Put the credentials in a `.env` file in the repo root (ignored by git and Docker builds):
+
+   ```bash
+   # .env
+   DISCOGS_CONSUMER_KEY=...
+   DISCOGS_CONSUMER_SECRET=...
+   ```
+
+2. Export it and start the dev server (in every new terminal):
+
+   ```bash
+   cd labelsearch
+   set -a; source .env; set +a
+   SCHEDULE_TIME=off npm run dev
+   ```
+
+3. Open `http://localhost:5173`. When Discogs is switched on in the settings, the hint "Discogs needs credentials" must not appear, otherwise the variables did not reach the server.
+
+`SCHEDULE_TIME=off` keeps the server from starting a catch-up refresh right away when the local `data/state.json` is older than the last scheduled time. Refreshes then only run via "Refresh now".
+
 ### Quality Checks
 
 ```bash
@@ -114,7 +138,7 @@ Persistent data lives in `/app/data`; `docker-compose.yml` mounts the named volu
 - `state.json` (`STATE_FILE_PATH`): label list, settings, latest results
 - `cache.json` (`CACHE_FILE_PATH`): provider cache
 
-The daily refresh time is set with `SCHEDULE_TIME` / `SCHEDULE_TIMEZONE` in `docker-compose.yml`. For the Discogs source, uncomment `DISCOGS_TOKEN` there.
+The daily refresh time is set with `SCHEDULE_TIME` / `SCHEDULE_TIMEZONE` in `docker-compose.yml`. For the Discogs source, uncomment `DISCOGS_CONSUMER_KEY` + `DISCOGS_CONSUMER_SECRET` (key and secret of your app under Discogs → Settings → Developers) or `DISCOGS_TOKEN` there. A cold daily refresh with Discogs takes about 15–20 minutes for ~65 labels (Discogs allows 60 requests per minute), later runs a few minutes.
 
 ### Health Check
 
@@ -146,7 +170,8 @@ Required GitHub repository secrets:
 - `NODE_ENV` (default: `production` in container)
 - `MB_USER_AGENT` (optional; defaults to the neutral placeholder `example-app/0.0.0`)
 - `LOG_FILE_PATH` (optional; default `./logs/app.log`)
-- `DISCOGS_TOKEN` (optional; improves Discogs rate limits)
+- `DISCOGS_TOKEN` (optional; personal Discogs token, needed for the Discogs source unless key + secret are set)
+- `DISCOGS_CONSUMER_KEY` / `DISCOGS_CONSUMER_SECRET` (optional; consumer key and secret of a Discogs app, used when no token is set)
 - `DISCOGS_USER_AGENT` (optional; defaults to the neutral placeholder `example-app/0.0.0`)
 - `CACHE_FILE_PATH` (optional; default `./data/cache.json`, `/app/data/cache.json` in the container; set to an empty value to keep the cache in memory only)
 - `STATE_FILE_PATH` (optional; default `./data/state.json`, `/app/data/state.json` in the container): label list, settings and latest results
@@ -154,7 +179,7 @@ Required GitHub repository secrets:
 - `SCHEDULE_TIMEZONE` (optional; default `Europe/Berlin`): timezone for the schedule and the date window of feed runs
 - `FEED_RETENTION_DAYS` (optional; default `90`, minimum `7`): how long releases stay in the feed after their release date
 - Default User-Agents deliberately contain no traceable data (no e-mail, repo link, URL or name). Set your own value via env only if you want to.
-- The Discogs token is server configuration (`DISCOGS_TOKEN`); the API still accepts a per-request `discogsToken` override.
+- Discogs credentials are server configuration (`DISCOGS_TOKEN`, or `DISCOGS_CONSUMER_KEY` + `DISCOGS_CONSUMER_SECRET`); the API still accepts a per-request `discogsToken` override.
 
 ## API Endpoints
 
@@ -180,6 +205,21 @@ Request/response details are documented in [docs/SPEC.md](docs/SPEC.md).
 - Server writes structured logs to console and file (`LOG_FILE_PATH`, default `logs/app.log`).
 
 ## Changelog
+
+### 2026-12-04 (Local credentials)
+
+- `.env` files are ignored by git and Docker builds, so local credentials (e.g. Discogs key and secret) can live in the repo root. Quick Start shows how to load them for `npm run dev`.
+
+### 2026-12-04 (Discogs)
+
+- Discogs works with the key and secret of a Discogs app (`DISCOGS_CONSUMER_KEY`, `DISCOGS_CONSUMER_SECRET`), no personal token needed.
+- Discogs found the wrong label for names like `Smallville`, `Erased Tapes` or `Gondwana` (a small namesake with exactly that name). It now takes the label Discogs ranks first, e.g. `Smallville Records`, which lists Hidden Spheres – Dreaming.
+- Large labels (Nonesuch has 8,000+ Discogs entries) no longer miss current releases: the label list is read newest year first and stops at older years, one request instead of ten.
+- Discogs release lookups that fail are retried once and shown as a source problem instead of silently missing.
+
+### 2026-12-04 (Deezer label search outage)
+
+- Deezer's label search currently returns nothing for any label, so Deezer releases silently went missing from the feed (e.g. Hidden Spheres – Dreaming on Smallville). This is now shown as a Deezer source problem per label instead of an empty result. Once Deezer's label search works again, the next refresh finds them (empty searches are only cached for 10 minutes now instead of 1 hour).
 
 ### 2026-11-23 (Release v0.5.1)
 

@@ -248,11 +248,39 @@ describe('discogs source', () => {
     expect(result.releases[0]).toMatchObject({ artist: 'Lawrence', releaseDate: '2026-03-20' });
   });
 
-  it('maps Discogs 429 to a token hint', async () => {
+  it('maps Discogs 429 to a credentials hint', async () => {
     vi.mocked(listLabelReleases).mockRejectedValue(new HttpError(429, 'https://api.discogs.com/labels/1/releases'));
     const result = await findReleases(request({ labels: [smallville], sources: ['discogs'] }));
 
     expect(result.partialFailures[0].message).toContain('Discogs rate limit reached');
-    expect(result.partialFailures[0].message).toContain('token');
+    expect(result.partialFailures[0].message).toContain('DISCOGS_CONSUMER_KEY');
+  });
+
+  it('maps Discogs 401 to a missing-credentials hint', async () => {
+    vi.mocked(listLabelReleases).mockRejectedValue(new HttpError(401, 'https://api.discogs.com/labels/1/releases'));
+    const result = await findReleases(request({ labels: [smallville], sources: ['discogs'] }));
+
+    expect(result.partialFailures[0].message).toContain('Discogs needs credentials');
+  });
+
+  it('retries a failed release lookup once and reports lookups that keep failing', async () => {
+    mockSmallville();
+    const base = vi.mocked(fetchDiscogsRelease).getMockImplementation()!;
+    let flaky = 1;
+    vi.mocked(fetchDiscogsRelease).mockImplementation(async (id, token) => {
+      if (id === 36798148 && flaky > 0) {
+        flaky -= 1;
+        throw new Error('timeout');
+      }
+      if (id === 36350449) {
+        throw new Error('timeout');
+      }
+      return base(id, token);
+    });
+    const result = await findReleases(request({ labels: [smallville], sources: ['discogs'], timeMode: 'year', timeValue: 2026 }));
+
+    expect(result.releases.map((entry) => entry.artist)).toEqual(['Lawrence']);
+    expect(result.partialFailures).toHaveLength(1);
+    expect(result.partialFailures[0].message).toContain('1 release lookup(s) failed');
   });
 });

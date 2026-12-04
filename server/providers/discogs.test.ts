@@ -1,11 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/http.js', () => ({
   fetchJson: vi.fn()
 }));
 
 import { fetchJson } from '../lib/http.js';
-import { fetchDiscogsRelease } from './discogs.js';
+import { fetchDiscogsRelease, findDiscogsLabelIdByName, listLabelReleases, resolveDiscogsAuth } from './discogs.js';
 
 describe('discogs provider', () => {
   it('counts only real track entries in tracklist', async () => {
@@ -63,4 +63,60 @@ describe('discogs provider', () => {
     const thumbOnly = await fetchDiscogsRelease(79);
     expect(thumbOnly.thumb).toBe('https://i.discogs.com/example/rs:fit/g:sm/q:90/h:600/w:600/abc.jpeg');
   }, 12000);
+
+  it('takes the first normalized name match in Discogs order, not a namesake with the exact title', async () => {
+    vi.mocked(fetchJson).mockReset();
+    vi.mocked(fetchJson).mockResolvedValueOnce({
+      results: [
+        { id: 77423, title: 'Smallville Records' },
+        { id: 76730, title: 'Smallville' },
+        { id: 317207, title: 'Smallville Records (2)' }
+      ]
+    });
+    await expect(findDiscogsLabelIdByName('Smallville')).resolves.toBe(77423);
+  });
+
+  it('stops paging the year-sorted label listing below the oldest wanted year', async () => {
+    vi.mocked(fetchJson).mockReset();
+    vi.mocked(fetchJson)
+      .mockResolvedValueOnce({
+        pagination: { page: 1, pages: 81 },
+        releases: [
+          { id: 3, year: 2026 },
+          { id: 2, year: 2026 },
+          { id: 1, year: 2025 }
+        ]
+      })
+      .mockResolvedValueOnce({ pagination: { page: 2, pages: 81 }, releases: [{ id: 9, year: 2024 }] });
+
+    const entries = await listLabelReleases(652, [2026]);
+    expect(entries.map((entry) => entry.id)).toEqual([3, 2]);
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+    const url = new URL(String(vi.mocked(fetchJson).mock.calls[0][0]));
+    expect(url.searchParams.get('sort')).toBe('year');
+    expect(url.searchParams.get('sort_order')).toBe('desc');
+  });
+});
+
+describe('resolveDiscogsAuth', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('prefers a request token, then DISCOGS_TOKEN, then consumer key + secret', () => {
+    vi.stubEnv('DISCOGS_TOKEN', '');
+    vi.stubEnv('DISCOGS_CONSUMER_KEY', 'k');
+    vi.stubEnv('DISCOGS_CONSUMER_SECRET', 's');
+    expect(resolveDiscogsAuth()).toBe('Discogs key=k, secret=s');
+    vi.stubEnv('DISCOGS_TOKEN', 'env-token');
+    expect(resolveDiscogsAuth()).toBe('Discogs token=env-token');
+    expect(resolveDiscogsAuth('request-token')).toBe('Discogs token=request-token');
+  });
+
+  it('needs both consumer key and secret', () => {
+    vi.stubEnv('DISCOGS_TOKEN', '');
+    vi.stubEnv('DISCOGS_CONSUMER_KEY', 'k');
+    vi.stubEnv('DISCOGS_CONSUMER_SECRET', '');
+    expect(resolveDiscogsAuth()).toBeUndefined();
+  });
 });

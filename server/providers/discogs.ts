@@ -6,22 +6,38 @@ import { RateLimiter } from '../lib/limiter.js';
 /** Discogs: 60 req/min authenticated, 25 req/min anonymous (moving window). */
 const authLimiter = new RateLimiter('discogs-auth', 55, 60_000);
 const anonLimiter = new RateLimiter('discogs-anon', 22, 60_000);
+/** Safety cap; the listing is sorted by year (newest first) and paging stops at older years anyway. */
 const MAX_LISTING_PAGES = 10;
 
 function userAgent(): string {
   return process.env.DISCOGS_USER_AGENT ?? 'example-app/0.0.0';
 }
 
-export function resolveDiscogsToken(requestToken?: string): string | undefined {
-  return requestToken?.trim() || process.env.DISCOGS_TOKEN?.trim() || undefined;
+/**
+ * `Authorization` header value: a per-request token, else `DISCOGS_TOKEN`, else the app's
+ * consumer key + secret (`DISCOGS_CONSUMER_KEY` / `DISCOGS_CONSUMER_SECRET`, same 60 req/min).
+ */
+export function resolveDiscogsAuth(requestToken?: string): string | undefined {
+  const token = requestToken?.trim() || process.env.DISCOGS_TOKEN?.trim();
+  if (token) {
+    return `Discogs token=${token}`;
+  }
+  const key = process.env.DISCOGS_CONSUMER_KEY?.trim();
+  const secret = process.env.DISCOGS_CONSUMER_SECRET?.trim();
+  return key && secret ? `Discogs key=${key}, secret=${secret}` : undefined;
 }
 
-function discogsJson<T>(url: URL, token?: string): Promise<T> {
+/** Whether the server environment has Discogs credentials (token or consumer key + secret). */
+export function discogsAuthConfigured(): boolean {
+  return Boolean(resolveDiscogsAuth());
+}
+
+function discogsJson<T>(url: URL, auth?: string): Promise<T> {
   return fetchJson<T>(url.toString(), {
-    limiter: token ? authLimiter : anonLimiter,
+    limiter: auth ? authLimiter : anonLimiter,
     headers: {
       'User-Agent': userAgent(),
-      ...(token ? { Authorization: `Discogs token=${token}` } : {})
+      ...(auth ? { Authorization: auth } : {})
     }
   });
 }
@@ -79,37 +95,48 @@ function toLargeDiscogsImage(url?: string): string | undefined {
   return url.replace(/\/q:\d+\//i, '/q:90/').replace(/\/h:\d+\//i, '/h:600/').replace(/\/w:\d+\//i, '/w:600/');
 }
 
-/** Discogs label id by exact (normalized) name; `null` when no unambiguous match exists. */
+/**
+ * Discogs label id by normalized name; `null` when nothing matches. Takes the first match in
+ * Discogs' relevance order instead of an exact title: small namesakes often carry the bare name
+ * ("Smallville" 76730, "Erased Tapes" 722012) while the real label is "Smallville Records" (77423)
+ * or "Erased Tapes Records" (88949), and Discogs ranks the real one first.
+ */
 export async function findDiscogsLabelIdByName(name: string, requestToken?: string): Promise<number | null> {
-  const token = resolveDiscogsToken(requestToken);
-  return cached(`discogs:label-id:${name.toLowerCase()}`, 30 * DAY, async () => {
+  const auth = resolveDiscogsAuth(requestToken);
+  // v2: earlier versions preferred exact titles and cached wrong namesakes for 30 days.
+  return cached(`discogs:label-id:v2:${name.toLowerCase()}`, 30 * DAY, async () => {
     const url = new URL('https://api.discogs.com/database/search');
     url.searchParams.set('type', 'label');
     url.searchParams.set('q', name);
     url.searchParams.set('per_page', '25');
-    const payload = await discogsJson<DiscogsLabelSearchPayload>(url, token);
-    const results = payload.results ?? [];
-    const exact = results.find((entry) => entry.title?.trim().toLowerCase() === name.trim().toLowerCase());
-    if (exact) {
-      return exact.id;
-    }
+    const payload = await discogsJson<DiscogsLabelSearchPayload>(url, auth);
     const target = normalizeLabelName(name);
-    return results.find((entry) => normalizeLabelName(entry.title ?? '') === target)?.id ?? null;
+    return (payload.results ?? []).find((entry) => normalizeLabelName(entry.title ?? '') === target)?.id ?? null;
   });
 }
 
-/** Releases listed on the label page (exact label, no fuzzy name search), filtered by year. */
+/**
+ * Releases listed on the label page (exact label, no fuzzy name search), filtered by year.
+ * The listing is requested newest year first and paging stops below the oldest wanted year, so
+ * a label with thousands of releases (Nonesuch: 8,000+) costs one or two requests.
+ */
 export async function listLabelReleases(labelId: number, years: number[], requestToken?: string): Promise<DiscogsListingEntry[]> {
-  const token = resolveDiscogsToken(requestToken);
-  const all = await cached(`discogs:label-releases:${labelId}`, 6 * HOUR, async () => {
+  const auth = resolveDiscogsAuth(requestToken);
+  const oldestYear = Math.min(...years);
+  const all = await cached(`discogs:label-releases:${labelId}:${oldestYear}`, 6 * HOUR, async () => {
     const entries: DiscogsListingEntry[] = [];
     for (let page = 1; page <= MAX_LISTING_PAGES; page += 1) {
       const url = new URL(`https://api.discogs.com/labels/${labelId}/releases`);
       url.searchParams.set('per_page', '100');
       url.searchParams.set('page', String(page));
-      const payload = await discogsJson<DiscogsLabelReleasesPayload>(url, token);
-      (payload.releases ?? []).forEach((entry) => entries.push({ id: entry.id, year: entry.year }));
-      if (page >= (payload.pagination?.pages ?? 1)) {
+      url.searchParams.set('sort', 'year');
+      url.searchParams.set('sort_order', 'desc');
+      const payload = await discogsJson<DiscogsLabelReleasesPayload>(url, auth);
+      const releases = payload.releases ?? [];
+      releases.forEach((entry) => entries.push({ id: entry.id, year: entry.year }));
+      // Entries without a year (0) sort last, so an older year at the end of a page means "done".
+      const lastYear = releases.at(-1)?.year ?? 0;
+      if (page >= (payload.pagination?.pages ?? 1) || releases.length === 0 || lastYear < oldestYear) {
         break;
       }
     }
@@ -126,13 +153,22 @@ export async function listLabelReleases(labelId: number, years: number[], reques
   });
 }
 
+/** Exact dates of recent releases can still change; older exact dates are stable. */
+function detailTtl(detail: DiscogsReleaseDetail): number {
+  const exact = detail.released && /^\d{4}-\d{2}-(?!00)\d{2}$/.test(detail.released) ? Date.parse(`${detail.released}T00:00:00Z`) : NaN;
+  if (Number.isNaN(exact)) {
+    return 14 * DAY;
+  }
+  return Date.now() - exact < 60 * DAY ? DAY : 180 * DAY;
+}
+
 export async function fetchDiscogsRelease(id: number, requestToken?: string): Promise<DiscogsReleaseDetail> {
-  const token = resolveDiscogsToken(requestToken);
+  const auth = resolveDiscogsAuth(requestToken);
   return cached(
     `discogs:release:${id}`,
-    (detail) => (detail.released && Date.now() - Date.parse(detail.released) < 30 * DAY ? DAY : 14 * DAY),
+    detailTtl,
     async () => {
-      const payload = await discogsJson<DiscogsReleasePayload>(new URL(`https://api.discogs.com/releases/${id}`), token);
+      const payload = await discogsJson<DiscogsReleasePayload>(new URL(`https://api.discogs.com/releases/${id}`), auth);
 
       const primary = payload.images?.find((entry) => entry.type === 'primary') ?? payload.images?.[0];
       const formatDescriptions = (payload.formats ?? [])

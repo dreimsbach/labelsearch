@@ -9,14 +9,15 @@ import { logWarn } from './lib/logger.js';
 import { inferDiscogsType, mapDeezerRecordType, mapReleaseType, pickItunesMatch, resolveGenres } from './lib/match.js';
 import { findCoverArtUrl } from './providers/coverartarchive.js';
 import { findLabelAlbums, type DeezerAlbum } from './providers/deezer.js';
-import { fetchDiscogsRelease, findDiscogsLabelIdByName, listLabelReleases, type DiscogsReleaseDetail } from './providers/discogs.js';
+import { fetchDiscogsRelease, findDiscogsLabelIdByName, listLabelReleases, type DiscogsListingEntry, type DiscogsReleaseDetail } from './providers/discogs.js';
 import { findItunesCandidates } from './providers/itunes.js';
 import { getDiscogsLabelId, searchLabels, searchReleasesByLabel, type MbRelease } from './providers/musicbrainz.js';
 
 /** Labels processed at once; per-provider limiters keep the actual request rate in check. */
 const LABEL_CONCURRENCY = 4;
 const ENRICH_CONCURRENCY = 3;
-const DISCOGS_MAX_DETAILS = 150;
+/** Release details per label and run; the listing is newest-year first, details are cached for long. */
+const DISCOGS_MAX_DETAILS = 300;
 const SOURCE_ORDER: SourceId[] = ['deezer', 'musicbrainz', 'discogs'];
 
 interface SearchContext {
@@ -45,8 +46,11 @@ export function friendlyProviderError(source: SourceId | 'itunes', error: unknow
   const name = SOURCE_NAMES[source];
   if (error instanceof HttpError && (error.status === 429 || error.status === 503)) {
     return source === 'discogs'
-      ? 'Discogs rate limit reached. Add a Discogs token (UI or DISCOGS_TOKEN) and retry in a minute.'
+      ? 'Discogs rate limit reached. Set DISCOGS_TOKEN or DISCOGS_CONSUMER_KEY + DISCOGS_CONSUMER_SECRET on the server and retry in a minute.'
       : `${name} rate limit reached. Retry in a minute.`;
+  }
+  if (source === 'discogs' && error instanceof HttpError && error.status === 401) {
+    return 'Discogs needs credentials: set DISCOGS_TOKEN or DISCOGS_CONSUMER_KEY + DISCOGS_CONSUMER_SECRET on the server.';
   }
   return `${name}: ${error instanceof Error ? error.message : String(error)}`;
 }
@@ -178,13 +182,28 @@ async function fromDiscogs(label: LabelRef, ctx: SearchContext): Promise<Release
 
   const years = [...new Set([Number(ctx.fromDate.slice(0, 4)), Number(ctx.toDate.slice(0, 4))])];
   const entries = await listLabelReleases(labelId, years, ctx.discogsToken);
+  const problems: string[] = [];
   if (entries.length > DISCOGS_MAX_DETAILS) {
-    void logWarn('Discogs detail lookups capped', { label: label.name, candidates: entries.length, cap: DISCOGS_MAX_DETAILS });
+    problems.push(`${entries.length} releases listed for ${years.join('/')}, only the newest ${DISCOGS_MAX_DETAILS} were checked`);
   }
 
   // Newest Discogs ids first: recent submissions are the most likely in-window releases.
   const candidates = [...entries].sort((a, b) => b.id - a.id).slice(0, DISCOGS_MAX_DETAILS);
-  const details = await mapPool(candidates, 4, (entry) => fetchDiscogsRelease(entry.id, ctx.discogsToken).catch(() => null));
+  const failed: DiscogsListingEntry[] = [];
+  let lastError: unknown;
+  const lookup = (entry: DiscogsListingEntry): Promise<DiscogsReleaseDetail | null> =>
+    fetchDiscogsRelease(entry.id, ctx.discogsToken).catch((error: unknown) => {
+      failed.push(entry);
+      lastError = error;
+      return null;
+    });
+  const details = await mapPool(candidates, 4, lookup);
+  // Lookups that still failed after fetchJson's retries get one more try; a missing release must
+  // show up as a failure, not as "no release".
+  details.push(...(await mapPool(failed.splice(0), 4, lookup)));
+  if (failed.length > 0) {
+    problems.push(`${failed.length} release lookup(s) failed, results may be incomplete (${friendlyProviderError('discogs', lastError)})`);
+  }
 
   const releases: Release[] = [];
   for (const detail of details) {
@@ -199,6 +218,9 @@ async function fromDiscogs(label: LabelRef, ctx: SearchContext): Promise<Release
     if (day >= ctx.fromDate && day <= ctx.toDate) {
       releases.push(mapDiscogsRelease(detail, day, label));
     }
+  }
+  if (problems.length > 0) {
+    throw new PartialResultError(problems.join('; '), releases);
   }
   return releases;
 }
