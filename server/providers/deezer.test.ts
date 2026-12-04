@@ -122,6 +122,21 @@ describe('findLabelAlbums', () => {
     expect((error as PartialResultError<DeezerAlbum>).results.map((album) => album.title)).toEqual(['Other Record']);
   });
 
+  it('reports it instead of "no release" when Deezer\'s label search is down', async () => {
+    // In Dec 2026 Deezer's label: field search returned total 0 for every label, incl. the canary.
+    vi.mocked(fetchJson).mockResolvedValue({ data: [], total: 0 });
+    await expect(findLabelAlbums('Smallville Records', '2026-11-28', '2026-12-04', 'days')).rejects.toThrow(
+      "Deezer's label search returns no results at the moment"
+    );
+  });
+
+  it('returns no albums without a warning when only this label has no search results', async () => {
+    vi.mocked(fetchJson).mockImplementation(async (url: string) =>
+      decodeURIComponent(url).includes('label:"Nonesuch"') ? { data: [{ id: 1 }], total: 1 } : { data: [], total: 0 }
+    );
+    await expect(findLabelAlbums('Unknown Label', '2026-11-28', '2026-12-04', 'days')).resolves.toEqual([]);
+  });
+
   it('serves repeated searches from cache', async () => {
     serve([{ id: 1, label: 'Nonesuch', release_date: '2026-11-13' }]);
     await findLabelAlbums('Nonesuch', '2026-11-07', '2026-11-13', 'days');

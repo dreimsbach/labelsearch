@@ -14,6 +14,13 @@ const DETAIL_BATCH = 10;
 const STALE_LOOKBACK_DAYS = 180;
 const STOP_AFTER_STALE = 10;
 const MAX_DETAILS = { days: 200, year: 400 } as const;
+/** Empty label searches are cached briefly only, so a Deezer search outage heals quickly. */
+const EMPTY_SEARCH_TTL = 10 * 60_000;
+/**
+ * Deezer's `label:` field search has gone dark before (every query returns `total: 0`) while
+ * `/album/{id}` kept working. A large label that always has results tells "outage" from "no albums".
+ */
+const CANARY_LABEL = 'Nonesuch';
 
 interface DeezerError {
   error?: { code?: number; type?: string; message?: string };
@@ -71,24 +78,44 @@ function addDays(day: string, delta: number): string {
   return date.toISOString().slice(0, 10);
 }
 
+async function searchAlbumPage(query: string, index: number, limit: number): Promise<DeezerSearchPayload> {
+  const url = new URL('https://api.deezer.com/search/album');
+  url.searchParams.set('q', query);
+  url.searchParams.set('limit', String(limit));
+  url.searchParams.set('index', String(index));
+  return deezerJson<DeezerSearchPayload>(url.toString());
+}
+
 /** All album ids Deezer's (fuzzy) `label:"…"` search returns, newest ingest first. */
 export async function searchAlbumIdsByLabel(label: string): Promise<number[]> {
-  return cached(`deezer:label-search:${label.toLowerCase()}`, HOUR, async () => {
-    const ids = new Set<number>();
-    for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
-      const url = new URL('https://api.deezer.com/search/album');
-      url.searchParams.set('q', `label:"${label.replace(/"/g, '')}"`);
-      url.searchParams.set('limit', String(SEARCH_PAGE_SIZE));
-      url.searchParams.set('index', String(page * SEARCH_PAGE_SIZE));
-      const payload = await deezerJson<DeezerSearchPayload>(url.toString());
-      (payload.data ?? []).forEach((entry) => ids.add(entry.id));
-      if (!payload.next || (payload.data ?? []).length === 0) {
-        break;
+  return cached(
+    `deezer:label-search:${label.toLowerCase()}`,
+    (ids) => (ids.length > 0 ? HOUR : EMPTY_SEARCH_TTL),
+    async () => {
+      const ids = new Set<number>();
+      for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
+        const payload = await searchAlbumPage(`label:"${label.replace(/"/g, '')}"`, page * SEARCH_PAGE_SIZE, SEARCH_PAGE_SIZE);
+        (payload.data ?? []).forEach((entry) => ids.add(entry.id));
+        if (!payload.next || (payload.data ?? []).length === 0) {
+          break;
+        }
       }
+      // Deezer ids grow with ingestion time, so newest catalog entries come first.
+      return [...ids].sort((a, b) => b - a);
     }
-    // Deezer ids grow with ingestion time, so newest catalog entries come first.
-    return [...ids].sort((a, b) => b - a);
-  });
+  );
+}
+
+/** Whether Deezer's `label:` search answers at all right now (see CANARY_LABEL). */
+export async function labelSearchAvailable(): Promise<boolean> {
+  return cached(
+    'deezer:label-search-canary',
+    (ok) => (ok ? HOUR : EMPTY_SEARCH_TTL),
+    async () => {
+      const payload = await searchAlbumPage(`label:"${CANARY_LABEL}"`, 0, 1);
+      return (payload.data ?? []).length > 0;
+    }
+  ).catch(() => false);
 }
 
 export async function getAlbum(id: number): Promise<DeezerAlbum | null> {
@@ -128,6 +155,7 @@ export async function getAlbum(id: number): Promise<DeezerAlbum | null> {
  * Albums of exactly `label` released within [fromDate, toDate].
  * Walks the label's albums by descending id and stops after a streak of albums
  * released long before the window, so a weekly search costs ~20–40 requests per label.
+ * An empty label search is reported as a failure when Deezer's label search is down as a whole.
  */
 export async function findLabelAlbums(
   label: string,
@@ -138,6 +166,9 @@ export async function findLabelAlbums(
   // "Smallville Records" also searches "Smallville": Deezer's label phrase search needs the stored name.
   const idLists = await Promise.all(labelSearchTerms(label).map((term) => searchAlbumIdsByLabel(term)));
   const ids = [...new Set(idLists.flat())].sort((a, b) => b - a);
+  if (ids.length === 0 && !(await labelSearchAvailable())) {
+    throw new Error("Deezer's label search returns no results at the moment, Deezer releases of this label may be missing");
+  }
   const staleBefore = addDays(fromDate, -STALE_LOOKBACK_DAYS);
   const maxDetails = MAX_DETAILS[mode];
   const found: DeezerAlbum[] = [];
