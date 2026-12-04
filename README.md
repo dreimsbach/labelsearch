@@ -80,6 +80,21 @@ npm run dev
 - Frontend: `http://localhost:5173`
 - Backend API in dev (proxied by Vite): `http://localhost:8787`
 
+The app reads its configuration only from environment variables, it does not load `.env` files itself. For local credentials, put them in a `.env` file in the repo root (ignored by git and Docker builds) and export it before starting:
+
+```bash
+# .env
+DISCOGS_CONSUMER_KEY=...
+DISCOGS_CONSUMER_SECRET=...
+```
+
+```bash
+set -a; source .env; set +a
+SCHEDULE_TIME=off npm run dev
+```
+
+`SCHEDULE_TIME=off` keeps the server from starting a catch-up refresh right away when the local `data/state.json` is older than the last scheduled time.
+
 ### Quality Checks
 
 ```bash
@@ -181,6 +196,10 @@ Request/response details are documented in [docs/SPEC.md](docs/SPEC.md).
 - Server writes structured logs to console and file (`LOG_FILE_PATH`, default `logs/app.log`).
 
 ## Changelog
+
+### 2026-12-04 (Local credentials)
+
+- `.env` files are ignored by git and Docker builds, so local credentials (e.g. Discogs key and secret) can live in the repo root. Quick Start shows how to load them for `npm run dev`.
 
 ### 2026-12-04 (Discogs)
 

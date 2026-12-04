@@ -4,3 +4,5 @@ dist-server
 .DS_Store
 logs
 data
+.env
+.env.*

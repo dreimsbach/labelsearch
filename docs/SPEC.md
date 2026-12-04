@@ -506,6 +506,8 @@ Browser `localStorage` (all access wrapped in try/catch):
 - `.dockerignore`
 - `docker-compose.yml`
 
+Local `.env` / `.env.*` files are listed in `.gitignore` and `.dockerignore`: they may hold credentials for local runs and must not end up in git or a Docker build context. The server does not load them itself, the shell has to export them.
+
 ## 9.3 Runtime Logging
 
 - Default log file path: `logs/app.log` (project root)
@@ -555,6 +557,10 @@ Required checks:
   - `/api/health` responds in running container
 
 ## 11. Changelog
+
+### 2026-12-04 (Local credentials)
+
+- `.env` and `.env.*` added to `.gitignore` and `.dockerignore` for local credentials (9.2).
 
 ### 2026-12-04 (Deezer label search outage)
 
