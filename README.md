@@ -80,20 +80,29 @@ npm run dev
 - Frontend: `http://localhost:5173`
 - Backend API in dev (proxied by Vite): `http://localhost:8787`
 
-The app reads its configuration only from environment variables, it does not load `.env` files itself. For local credentials, put them in a `.env` file in the repo root (ignored by git and Docker builds) and export it before starting:
+#### Local run with Discogs credentials
 
-```bash
-# .env
-DISCOGS_CONSUMER_KEY=...
-DISCOGS_CONSUMER_SECRET=...
-```
+The app reads its configuration only from environment variables, it does not load `.env` files itself.
 
-```bash
-set -a; source .env; set +a
-SCHEDULE_TIME=off npm run dev
-```
+1. Put the credentials in a `.env` file in the repo root (ignored by git and Docker builds):
 
-`SCHEDULE_TIME=off` keeps the server from starting a catch-up refresh right away when the local `data/state.json` is older than the last scheduled time.
+   ```bash
+   # .env
+   DISCOGS_CONSUMER_KEY=...
+   DISCOGS_CONSUMER_SECRET=...
+   ```
+
+2. Export it and start the dev server (in every new terminal):
+
+   ```bash
+   cd labelsearch
+   set -a; source .env; set +a
+   SCHEDULE_TIME=off npm run dev
+   ```
+
+3. Open `http://localhost:5173`. When Discogs is switched on in the settings, the hint "Discogs needs credentials" must not appear, otherwise the variables did not reach the server.
+
+`SCHEDULE_TIME=off` keeps the server from starting a catch-up refresh right away when the local `data/state.json` is older than the last scheduled time. Refreshes then only run via "Refresh now".
 
 ### Quality Checks
 
