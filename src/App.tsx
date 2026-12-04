@@ -615,8 +615,8 @@ export function App(): JSX.Element {
                   <p className="source-hint">
                     {SOURCE_OPTIONS.map((option) => `${option.label}: ${option.hint}`).join(' · ')}
                     {settings.sources.includes('discogs') &&
-                      !feed?.discogsTokenConfigured &&
-                      '. Discogs runs without a token; set DISCOGS_TOKEN on the server for higher limits.'}
+                      !feed?.discogsAuthConfigured &&
+                      '. Discogs needs credentials on the server: DISCOGS_TOKEN or DISCOGS_CONSUMER_KEY + DISCOGS_CONSUMER_SECRET.'}
                   </p>
                 </fieldset>
               </>

@@ -14,7 +14,10 @@ services:
       SCHEDULE_TIME: "06:00"
       SCHEDULE_TIMEZONE: "Europe/Berlin"
       FEED_RETENTION_DAYS: "90"
-      # DISCOGS_TOKEN: "" # optional, only needed when the Discogs source is enabled
+      # Discogs source: consumer key + secret of a Discogs app (Settings -> Developers), or a personal token
+      # DISCOGS_CONSUMER_KEY: ""
+      # DISCOGS_CONSUMER_SECRET: ""
+      # DISCOGS_TOKEN: ""
     volumes:
       - labelsearch-data:/app/data
 

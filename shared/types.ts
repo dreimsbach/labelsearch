@@ -143,7 +143,7 @@ export interface FeedState {
   schedule: FeedSchedule;
   /** Releases stay in the feed this many days after their release date. */
   retentionDays: number;
-  discogsTokenConfigured: boolean;
+  discogsAuthConfigured: boolean;
 }
 
 /** Small polling payload: run progress without any releases. */

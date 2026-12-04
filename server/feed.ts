@@ -16,6 +16,7 @@ import type {
 } from '../shared/types.js';
 import { readJsonFile, writeJsonFile } from './lib/json-file.js';
 import { logError, logInfo } from './lib/logger.js';
+import { discogsAuthConfigured } from './providers/discogs.js';
 import { buildMeta, searchReleases } from './release-service.js';
 
 const MAX_LABELS = 500;
@@ -221,7 +222,7 @@ export class Feed {
       run: { ...this.run, releases: this.runMerged },
       schedule,
       retentionDays: this.retentionDays,
-      discogsTokenConfigured: Boolean(process.env.DISCOGS_TOKEN?.trim())
+      discogsAuthConfigured: discogsAuthConfigured()
     };
   }
 
